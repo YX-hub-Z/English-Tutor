@@ -1,0 +1,19 @@
+appId: com.englishtutor.app
+productName: English Tutor
+directories:
+  output: out-installer
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: English Tutor
+  deleteAppDataOnUninstall: false
+  include: build/installer.nsh
+  artifactName: '${productName}-${version}-Setup.${ext}'
