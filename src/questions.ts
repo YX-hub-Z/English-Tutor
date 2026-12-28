@@ -45,10 +45,38 @@ function difficultyRuleText(difficulty: string): string {
   return DIFFICULTY_RULES[difficulty] ?? '难度适中，题干和选项清晰直接。';
 }
 
-function buildTranscript(lines: QuestionLine[]): string {
+const MAX_TRANSCRIPT_CHARS = 12000;
+const MAX_SAMPLE_STEP = 16;
+const AI_TIMEOUT_MS = 120000;
+
+function formatTranscript(lines: QuestionLine[]): string {
   return lines
     .map((line) => `[${line.start.toFixed(1)}s] ${line.text}`)
     .join('\n');
+}
+
+function buildTranscript(lines: QuestionLine[]): string {
+  const full = formatTranscript(lines);
+  if (full.length <= MAX_TRANSCRIPT_CHARS) {
+    return full;
+  }
+  for (let step = 2; step <= MAX_SAMPLE_STEP; step += 1) {
+    const sampled = lines.filter((_, index) => index % step === 0);
+    const text = formatTranscript(sampled);
+    if (text.length <= MAX_TRANSCRIPT_CHARS) {
+      return text;
+    }
+  }
+  let text = '';
+  const sampled = lines.filter((_, index) => index % MAX_SAMPLE_STEP === 0);
+  for (const line of sampled) {
+    const next = `${text ? '\n' : ''}[${line.start.toFixed(1)}s] ${line.text}`;
+    if (text.length + next.length > MAX_TRANSCRIPT_CHARS) {
+      break;
+    }
+    text += next;
+  }
+  return text;
 }
 
 function buildQuizPrompt(
@@ -101,6 +129,23 @@ ${avoidText}
 
 台词（时间戳单位是秒）：
 ${buildTranscript(lines)}`;
+}
+
+function parseAnswer(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Math.max(0, Math.min(3, Math.trunc(value)));
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim().toUpperCase();
+    if (/^[A-D]$/.test(trimmed)) {
+      return trimmed.charCodeAt(0) - 65;
+    }
+    const numeric = Number(trimmed);
+    if (Number.isFinite(numeric)) {
+      return Math.max(0, Math.min(3, Math.trunc(numeric)));
+    }
+  }
+  return 0;
 }
 
 function parseExam(content: string): GeneratedExam {
@@ -159,12 +204,13 @@ function parseExam(content: string): GeneratedExam {
         options: Array.isArray(q.options)
           ? q.options.map((option) => String(option))
           : [],
-        answer: Math.max(0, Math.min(3, Number(q.answer) || 0)),
+        answer: parseAnswer(q.answer),
         explanation: String(q.explanation ?? ''),
         startTime: Number(q.startTime) || 0,
         endTime: Number(q.endTime) || Number(q.startTime) || 0,
       };
-    });
+    })
+    .filter((item) => item.options.length >= 2);
 
   return { passage, questions };
 }
@@ -273,25 +319,38 @@ export async function generateQuestions(
           request.avoid ?? [],
         )
       : buildQuizPrompt(request.lines, request.difficulty, request.avoid ?? []);
-  const response = await fetch(`${baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${request.apiKey}`,
-    },
-    body: JSON.stringify({
-      model: request.model,
-      messages: [
-        {
-          role: 'system',
-          content:
-            '你只输出符合要求的 JSON，不要输出任何额外说明或 Markdown 代码块。',
-        },
-        { role: 'user', content: prompt },
-      ],
-      temperature: 0.3,
-    }),
-  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), AI_TIMEOUT_MS);
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${request.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: request.model,
+        messages: [
+          {
+            role: 'system',
+            content:
+              '你只输出符合要求的 JSON，不要输出任何额外说明或 Markdown 代码块。',
+          },
+          { role: 'user', content: prompt },
+        ],
+        temperature: 0.3,
+      }),
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') {
+      throw new Error('AI 出题超时，请检查网络或稍后重试');
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
   if (!response.ok) {
     const text = await response.text();
     throw new Error(`AI 调用失败（${response.status}）：${text.slice(0, 300)}`);

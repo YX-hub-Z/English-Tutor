@@ -35,6 +35,10 @@ export interface QuestionSet {
 
 let cache: QuestionSet[] | null = null;
 
+export function resetQuestionStoreCache(): void {
+  cache = null;
+}
+
 function storeFile(): string {
   return path.join(app.getPath('userData'), 'question-sets.json');
 }
@@ -51,6 +55,96 @@ function newAttempt(): AttemptStats {
   };
 }
 
+function normalizeAttempt(
+  raw: unknown,
+  questions: GeneratedQuestion[],
+): AttemptStats {
+  const source =
+    raw && typeof raw === 'object'
+      ? (raw as Record<string, unknown>)
+      : ({} as Record<string, unknown>);
+  const rawPerQuestion =
+    source.perQuestion && typeof source.perQuestion === 'object'
+      ? (source.perQuestion as Record<string, unknown>)
+      : {};
+  const perQuestion: AttemptStats['perQuestion'] = {};
+
+  for (const [questionId, value] of Object.entries(rawPerQuestion)) {
+    const item =
+      value && typeof value === 'object'
+        ? (value as Record<string, unknown>)
+        : ({} as Record<string, unknown>);
+    const answered = Number(item.answered) || 0;
+    const correct = Number(item.correct) || 0;
+    const counts: Record<string, number> = {};
+    const question = questions.find((q) => String(q.id) === questionId);
+
+    if (item.optionCounts && typeof item.optionCounts === 'object') {
+      for (const [option, count] of Object.entries(
+        item.optionCounts as Record<string, unknown>,
+      )) {
+        if (typeof count === 'number' && count > 0) {
+          counts[option] = Math.floor(count);
+        }
+      }
+    } else if (item.wrongChoices && typeof item.wrongChoices === 'object') {
+      for (const [key, count] of Object.entries(
+        item.wrongChoices as Record<string, unknown>,
+      )) {
+        if (typeof count !== 'number' || count <= 0) {
+          continue;
+        }
+        let optionText = String(key);
+        if (question) {
+          const index = /^[A-Da-d]$/.test(String(key))
+            ? String(key).toUpperCase().charCodeAt(0) - 65
+            : Number(key);
+          if (Number.isInteger(index) && question.options[index]) {
+            optionText = question.options[index];
+          }
+        }
+        counts[optionText] = (counts[optionText] ?? 0) + Math.floor(count);
+      }
+      if (question && correct > 0) {
+        const correctText = question.options[question.answer];
+        if (correctText) {
+          counts[correctText] = (counts[correctText] ?? 0) + correct;
+        }
+      }
+    }
+
+    perQuestion[questionId] = { answered, correct, optionCounts: counts };
+  }
+
+  const rawAnswers =
+    source.answers && typeof source.answers === 'object'
+      ? (source.answers as Record<string, unknown>)
+      : {};
+  const answers: Record<string, string> = {};
+  for (const [questionId, value] of Object.entries(rawAnswers)) {
+    const question = questions.find((q) => String(q.id) === questionId);
+    if (typeof value === 'string') {
+      answers[questionId] = value;
+    } else if (
+      typeof value === 'number' &&
+      question &&
+      question.options[value]
+    ) {
+      answers[questionId] = question.options[value];
+    }
+  }
+
+  return {
+    count: Number(source.count) || 0,
+    totalTimeSeconds: Number(source.totalTimeSeconds) || 0,
+    totalAnswered: Number(source.totalAnswered) || 0,
+    totalCorrect: Number(source.totalCorrect) || 0,
+    accuracy: Number(source.accuracy) || 0,
+    answers,
+    perQuestion,
+  };
+}
+
 async function readSets(): Promise<QuestionSet[]> {
   if (cache) {
     return cache;
@@ -58,14 +152,31 @@ async function readSets(): Promise<QuestionSet[]> {
   try {
     const raw = await readFile(storeFile(), 'utf-8');
     const parsed: unknown = JSON.parse(raw);
-    const legacy = Array.isArray(parsed)
-      ? (parsed as Array<QuestionSet & { stats?: unknown; sessions?: unknown }>)
+    const list = Array.isArray(parsed)
+      ? (parsed as Array<Partial<QuestionSet> & Record<string, unknown>>)
       : [];
-    cache = legacy.map((item) => ({
-      ...item,
-      exam: item.exam ?? newAttempt(),
-      review: item.review ?? newAttempt(),
-    }));
+    cache = list.map((item) => {
+      const questions = Array.isArray(item.questions) ? item.questions : [];
+      return {
+        id: typeof item.id === 'string' ? item.id : randomUUID(),
+        videoPath: String(item.videoPath ?? ''),
+        videoName: String(item.videoName ?? ''),
+        mode: item.mode === 'reading' ? 'reading' : 'quiz',
+        difficulty: String(item.difficulty ?? ''),
+        name:
+          typeof item.name === 'string' && item.name ? item.name : '未命名题目',
+        favorite: Boolean(item.favorite),
+        difficultyHint:
+          typeof item.difficultyHint === 'string'
+            ? item.difficultyHint
+            : undefined,
+        generatedAt: Number(item.generatedAt) || Date.now(),
+        passage: typeof item.passage === 'string' ? item.passage : undefined,
+        questions,
+        exam: normalizeAttempt(item.exam, questions),
+        review: normalizeAttempt(item.review, questions),
+      };
+    });
   } catch {
     cache = [];
   }
@@ -168,7 +279,7 @@ function applyAnswers(
   let correct = 0;
   for (const question of questions) {
     const chosen = answers[String(question.id)];
-    if (chosen === undefined || chosen === '') {
+    if (typeof chosen !== 'string' || chosen === '') {
       continue;
     }
     answered += 1;
@@ -181,6 +292,9 @@ function applyAnswers(
       correct: 0,
       optionCounts: {},
     };
+    if (!per.optionCounts) {
+      per.optionCounts = {};
+    }
     per.answered += 1;
     if (isCorrect) {
       per.correct += 1;

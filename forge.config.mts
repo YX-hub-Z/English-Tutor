@@ -20,6 +20,9 @@ const config: ForgeConfig = {
       if (file.startsWith('/node_modules/@huggingface/transformers/.cache')) {
         return true;
       }
+      if (file === '/icon.ico' || file === '/icon.png') {
+        return false;
+      }
       return !file.startsWith('/.vite') && !file.startsWith('/node_modules');
     },
   },

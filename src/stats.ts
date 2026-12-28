@@ -10,6 +10,10 @@ export interface StudyStats {
 
 let cache: StudyStats | null = null;
 
+export function resetStatsCache(): void {
+  cache = null;
+}
+
 function statsFile(): string {
   return path.join(app.getPath('userData'), 'study-stats.json');
 }

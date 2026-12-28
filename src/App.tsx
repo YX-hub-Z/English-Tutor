@@ -157,6 +157,7 @@ interface TestRecord {
     correctAnswer: string;
     isCorrect: boolean | null;
   }[];
+  selfChecks?: Record<string, boolean>;
 }
 
 interface PausedTest {
@@ -167,6 +168,7 @@ interface PausedTest {
   words: string[];
   currentIndex: number;
   answers: { word: string; userAnswer: string }[];
+  input?: string;
   startedAt: number;
 }
 
@@ -266,26 +268,6 @@ function shuffle<T>(items: T[]): T[] {
     [result[i], result[j]] = [result[j], result[i]];
   }
   return result;
-}
-
-function chineseMatch(user: string, correct: string): boolean {
-  const normalize = (value: string) => value.replace(/\s+/g, '');
-  const u = normalize(user);
-  const c = normalize(correct);
-  if (!u || !c) {
-    return false;
-  }
-  if (u === c) {
-    return true;
-  }
-  const chars = Array.from(new Set(c.split('')));
-  let hit = 0;
-  for (const char of chars) {
-    if (u.includes(char)) {
-      hit += 1;
-    }
-  }
-  return hit / chars.length >= 0.6;
 }
 
 function renderZhDiff(user: string, correct: string) {
@@ -443,6 +425,7 @@ export default function App() {
     vocabulary: number;
     questions: number;
     stats: number;
+    tests: number;
     cache: number;
   } | null>(null);
   const [defaultFolderPrompt, setDefaultFolderPrompt] = useState<{
@@ -452,6 +435,8 @@ export default function App() {
   } | null>(null);
   const [confirmState, setConfirmState] = useState<{
     message: string;
+    confirmLabel?: string;
+    danger?: boolean;
     resolve: (value: boolean) => void;
   } | null>(null);
   const [questionSetupOpen, setQuestionSetupOpen] = useState(false);
@@ -787,9 +772,14 @@ export default function App() {
   }, [loadSettings]);
 
   const askConfirm = useCallback(
-    (message: string) =>
+    (message: string, options?: { confirmLabel?: string; danger?: boolean }) =>
       new Promise<boolean>((resolve) => {
-        setConfirmState({ message, resolve });
+        setConfirmState({
+          message,
+          confirmLabel: options?.confirmLabel,
+          danger: options?.danger,
+          resolve,
+        });
       }),
     [],
   );
@@ -978,16 +968,19 @@ export default function App() {
     }
     setError(null);
     if (!settings?.subtitleOutputFolder) {
-      const choose = window.confirm(
+      const choose = await askConfirm(
         '这是第一次生成字幕，请选择字幕保存文件夹。',
+        { confirmLabel: '选择文件夹', danger: false },
       );
-      if (choose) {
-        const folder = await window.api.pickFolder();
-        if (folder) {
-          await window.api.setSettings({ subtitleOutputFolder: folder });
-          void loadSettings();
-        }
+      if (!choose) {
+        return;
       }
+      const folder = await window.api.pickFolder();
+      if (!folder) {
+        return;
+      }
+      await window.api.setSettings({ subtitleOutputFolder: folder });
+      void loadSettings();
     }
     setAsrRunning(true);
     setAsrStatus('准备生成字幕…');
@@ -1011,7 +1004,7 @@ export default function App() {
       setAsrRunning(false);
       setAsrStatus(null);
     }
-  }, [video, translateCurrentCues, settings, loadSettings]);
+  }, [video, translateCurrentCues, settings, loadSettings, askConfirm]);
 
   const handleWordClick = useCallback(async (word: string) => {
     setLookupLoading(true);
@@ -1259,26 +1252,40 @@ export default function App() {
       setPracticeListOpen(false);
       setExamAlbumPath(null);
       setReviewAlbumPath(null);
+      setFavoriteOpen(false);
+      setPreviewSet(null);
     },
     [],
   );
 
   const pauseExercise = useCallback(() => {
-    if (exercise) {
-      localStorage.setItem(
-        'engtutor-active-practice',
-        JSON.stringify({
-          setId: exercise.set.id,
-          mode: exercise.mode,
-          seconds: exerciseSeconds,
-          answers: exerciseAnswers,
-          options: exerciseOptions,
-        }),
-      );
+    if (!exercise) {
+      return;
     }
+    if (exerciseFinished) {
+      setExerciseRunning(false);
+      setExercise(null);
+      return;
+    }
+    localStorage.setItem(
+      'engtutor-active-practice',
+      JSON.stringify({
+        setId: exercise.set.id,
+        mode: exercise.mode,
+        seconds: exerciseSeconds,
+        answers: exerciseAnswers,
+        options: exerciseOptions,
+      }),
+    );
     setExerciseRunning(false);
     setExercise(null);
-  }, [exercise, exerciseSeconds, exerciseAnswers, exerciseOptions]);
+  }, [
+    exercise,
+    exerciseFinished,
+    exerciseSeconds,
+    exerciseAnswers,
+    exerciseOptions,
+  ]);
 
   const finishExercise = useCallback(async () => {
     if (!exercise) {
@@ -1420,11 +1427,14 @@ export default function App() {
   ]);
 
   const finishTest = useCallback(
-    async (early: boolean) => {
+    async (
+      early: boolean,
+      providedAnswers?: { word: string; userAnswer: string }[],
+    ) => {
       if (!activeTest) {
         return;
       }
-      const answers = activeTest.answers;
+      const answers = providedAnswers ?? activeTest.answers;
       let correct = 0;
       const wrongWords: TestWrongWord[] = [];
       const items: {
@@ -1446,7 +1456,7 @@ export default function App() {
           activeTest.mode === 'zh2en'
             ? answer.userAnswer.trim().toLowerCase() ===
               answer.word.trim().toLowerCase()
-            : chineseMatch(answer.userAnswer, correctAnswer);
+            : null;
         items.push({
           word: answer.word,
           prompt,
@@ -1454,9 +1464,9 @@ export default function App() {
           correctAnswer,
           isCorrect,
         });
-        if (isCorrect) {
+        if (isCorrect === true) {
           correct += 1;
-        } else {
+        } else if (isCorrect === false) {
           wrongWords.push({
             word: answer.word,
             userAnswer: answer.userAnswer,
@@ -1471,9 +1481,10 @@ export default function App() {
         plannedCount: activeTest.plannedCount,
         completedCount: answers.length,
         correctCount: correct,
-        accuracy: answers.length
-          ? Math.round((correct / answers.length) * 100)
-          : 0,
+        accuracy:
+          activeTest.mode === 'zh2en' && answers.length
+            ? Math.round((correct / answers.length) * 100)
+            : 0,
         status: early ? ('unfinished' as const) : ('completed' as const),
         wrongWords,
         items,
@@ -1497,8 +1508,7 @@ export default function App() {
       { word: currentWord, userAnswer: activeTest.input },
     ];
     if (activeTest.index + 1 >= activeTest.words.length) {
-      setActiveTest({ ...activeTest, answers });
-      void finishTest(false);
+      void finishTest(false, answers);
     } else {
       setActiveTest({
         ...activeTest,
@@ -1521,6 +1531,7 @@ export default function App() {
       words: activeTest.words,
       currentIndex: activeTest.index,
       answers: activeTest.answers,
+      input: activeTest.input,
       startedAt: Date.now(),
     });
     setActiveTest(null);
@@ -1540,7 +1551,7 @@ export default function App() {
       words: pausedTest.words,
       index: pausedTest.currentIndex,
       answers: pausedTest.answers,
-      input: '',
+      input: pausedTest.input ?? '',
     });
     await window.api.clearPausedTest();
     setPausedTest(null);
@@ -2166,6 +2177,13 @@ export default function App() {
                   className={vocabTab === key ? 'active' : ''}
                   onClick={() => {
                     if (key === 'wordlist') {
+                      localStorage.setItem(
+                        'engtutor-wordlist-range',
+                        JSON.stringify({
+                          start: vocabDateStart,
+                          end: vocabDateEnd,
+                        }),
+                      );
                       void window.api.openStandalone('wordlist');
                     } else {
                       setVocabTab(key as typeof vocabTab);
@@ -2185,16 +2203,16 @@ export default function App() {
                 ) : (
                   <>
                     <div className="vocab-summary">
-                      共 {vocab.length} 个 · 学习中{' '}
-                      {
-                        vocab.filter((item) => item.status === 'learning')
-                          .length
-                      }{' '}
-                      · 已掌握{' '}
-                      {
-                        vocab.filter((item) => item.status === 'mastered')
-                          .length
-                      }
+                      {(() => {
+                        const filtered = vocabInRange(
+                          vocabDateStart,
+                          vocabDateEnd,
+                        );
+                        const mastered = filtered.filter(
+                          (item) => item.status === 'mastered',
+                        ).length;
+                        return `共 ${filtered.length} 个 · 已过 ${mastered} · 未过 ${filtered.length - mastered}`;
+                      })()}
                     </div>
                     <div className="vocab-filter">
                       <input
@@ -2735,13 +2753,17 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  className="danger-action"
+                  className={
+                    confirmState.danger === false
+                      ? 'primary-action'
+                      : 'danger-action'
+                  }
                   onClick={() => {
                     confirmState.resolve(true);
                     setConfirmState(null);
                   }}
                 >
-                  删除
+                  {confirmState.confirmLabel ?? '删除'}
                 </button>
               </div>
             </div>
@@ -2876,9 +2898,44 @@ export default function App() {
               </div>
               <div className="settings-section">
                 <div className="lookup-section-title">存储位置</div>
-                <p className="hint">
-                  数据目录：{settings?.dataPath ?? '加载中…'}
-                </p>
+                <div className="path-row">
+                  <span>数据目录：{settings?.dataPath ?? '加载中…'}</span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const folder = await window.api.pickFolder();
+                      if (!folder) {
+                        return;
+                      }
+                      const confirmed = await askConfirm(
+                        `确定要把数据存储位置改到「${folder}」吗？现有数据会复制到新目录，旧目录保留。`,
+                        { confirmLabel: '确认修改', danger: false },
+                      );
+                      if (!confirmed) {
+                        return;
+                      }
+                      try {
+                        await window.api.setDataPath(folder);
+                        await Promise.all([
+                          loadSettings(),
+                          loadLibrary(),
+                          loadVocab(),
+                          loadQuestionSets(),
+                          loadStats(),
+                          loadTestData(),
+                          loadDue(),
+                          loadDataSizes(),
+                        ]);
+                      } catch (err) {
+                        setError(
+                          err instanceof Error ? err.message : String(err),
+                        );
+                      }
+                    }}
+                  >
+                    修改
+                  </button>
+                </div>
                 <div className="path-row">
                   <span>视频默认目录：{settings?.videoFolder || '未设置'}</span>
                   <button
@@ -2997,6 +3054,27 @@ export default function App() {
                         if (await askConfirm('确定要清空学习记录吗？')) {
                           await window.api.clearData('stats');
                           void loadStats();
+                          void loadDataSizes();
+                        }
+                      }}
+                    >
+                      清空
+                    </button>
+                  </div>
+                  <div className="path-row">
+                    <span>
+                      检测报告（{formatBytes(dataSizes?.tests ?? 0)}）
+                    </span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (
+                          await askConfirm(
+                            '确定要清空所有检测报告和暂停的检测吗？',
+                          )
+                        ) {
+                          await window.api.clearData('tests');
+                          void loadTestData();
                           void loadDataSizes();
                         }
                       }}
@@ -3851,10 +3929,15 @@ export default function App() {
 
 function StandaloneTitlebar({ title }: { title: string }) {
   const [maximized, setMaximized] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
   useEffect(() => {
     void window.api.isMaximized().then(setMaximized);
-    const unsub = window.api.onMaximizedChanged(setMaximized);
-    return unsub;
+    const unsubMax = window.api.onMaximizedChanged(setMaximized);
+    const unsubFs = window.api.onFullscreenChanged(setFullscreen);
+    return () => {
+      unsubMax();
+      unsubFs();
+    };
   }, []);
   return (
     <div className="titlebar">
@@ -3863,6 +3946,15 @@ function StandaloneTitlebar({ title }: { title: string }) {
         <button
           type="button"
           className="win-btn"
+          title={fullscreen ? '退出全屏' : '全屏'}
+          onClick={() => void window.api.toggleFullscreen().then(setFullscreen)}
+        >
+          {fullscreen ? '⤢' : '⛶'}
+        </button>
+        <button
+          type="button"
+          className="win-btn"
+          title="最小化"
           onClick={() => void window.api.minimizeWindow()}
         >
           —
@@ -3870,6 +3962,7 @@ function StandaloneTitlebar({ title }: { title: string }) {
         <button
           type="button"
           className="win-btn"
+          title={maximized ? '还原' : '最大化'}
           onClick={() => void window.api.toggleMaximize().then(setMaximized)}
         >
           {maximized ? '❐' : '□'}
@@ -3877,6 +3970,7 @@ function StandaloneTitlebar({ title }: { title: string }) {
         <button
           type="button"
           className="win-btn win-close"
+          title="关闭"
           onClick={() => void window.api.closeWindow()}
         >
           ×
@@ -3886,6 +3980,22 @@ function StandaloneTitlebar({ title }: { title: string }) {
   );
 }
 
+function readWordlistRange(): { start: string; end: string } {
+  try {
+    const raw = localStorage.getItem('engtutor-wordlist-range');
+    if (!raw) {
+      return { start: '', end: '' };
+    }
+    const parsed = JSON.parse(raw) as { start?: unknown; end?: unknown };
+    return {
+      start: typeof parsed.start === 'string' ? parsed.start : '',
+      end: typeof parsed.end === 'string' ? parsed.end : '',
+    };
+  } catch {
+    return { start: '', end: '' };
+  }
+}
+
 export function StandaloneWordlist() {
   const [vocab, setVocab] = useState<VocabularyEntry[]>([]);
   const [scale, setScale] = useState(1);
@@ -3893,9 +4003,35 @@ export function StandaloneWordlist() {
   const [showPhonetic, setShowPhonetic] = useState(true);
   const [showMeaning, setShowMeaning] = useState(true);
   const [showLevel, setShowLevel] = useState(true);
+  const initialRange = readWordlistRange();
+  const [dateStart, setDateStart] = useState(initialRange.start);
+  const [dateEnd, setDateEnd] = useState(initialRange.end);
+  const [page, setPage] = useState(1);
+  const pageSize = 20;
   useEffect(() => {
     void window.api.listVocab().then(setVocab);
   }, []);
+  useEffect(() => {
+    localStorage.setItem(
+      'engtutor-wordlist-range',
+      JSON.stringify({ start: dateStart, end: dateEnd }),
+    );
+  }, [dateStart, dateEnd]);
+  const filtered = vocab.filter((entry) => {
+    const key = dateKeyFromTimestamp(entry.addedAt);
+    return (!dateStart || key >= dateStart) && (!dateEnd || key <= dateEnd);
+  });
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  useEffect(() => {
+    setPage((current) => Math.min(current, totalPages));
+  }, [totalPages]);
+  const pageItems = filtered.slice((page - 1) * pageSize, page * pageSize);
+  const playWordAudio = (word: string, type: 1 | 2) => {
+    const audio = new Audio(
+      `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(word)}&type=${type}`,
+    );
+    void audio.play().catch(() => undefined);
+  };
   return (
     <div className="app">
       <StandaloneTitlebar title="单词表" />
@@ -3932,6 +4068,37 @@ export function StandaloneWordlist() {
           />
           等级
         </label>
+        <div className="vocab-filter">
+          <input
+            type="date"
+            max={todayKeyLocal()}
+            value={dateStart}
+            onChange={(event) => {
+              setDateStart(event.target.value);
+              setPage(1);
+            }}
+          />
+          <span>至</span>
+          <input
+            type="date"
+            max={todayKeyLocal()}
+            value={dateEnd}
+            onChange={(event) => {
+              setDateEnd(event.target.value);
+              setPage(1);
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => {
+              setDateStart('');
+              setDateEnd('');
+              setPage(1);
+            }}
+          >
+            全部
+          </button>
+        </div>
       </div>
       <div
         className="modal-body wordlist-body"
@@ -3955,17 +4122,61 @@ export function StandaloneWordlist() {
               </tr>
             </thead>
             <tbody>
-              {vocab.map((entry) => (
+              {pageItems.map((entry) => (
                 <tr key={entry.word}>
                   {showWord ? <td>{entry.word}</td> : null}
                   {showPhonetic ? (
                     <td>
-                      {entry.ukPhonetic
-                        ? `英 /${entry.ukPhonetic}/`
-                        : entry.phonetic
-                          ? `/${entry.phonetic}/`
-                          : ''}
-                      {entry.usPhonetic ? ` 美 /${entry.usPhonetic}/` : ''}
+                      {entry.ukPhonetic ? (
+                        <span className="phonetic-group">
+                          英/{entry.ukPhonetic}/
+                          <button
+                            type="button"
+                            className="audio-btn"
+                            onClick={() => playWordAudio(entry.word, 1)}
+                          >
+                            🔊
+                          </button>
+                        </span>
+                      ) : null}
+                      {entry.usPhonetic ? (
+                        <span className="phonetic-group">
+                          美/{entry.usPhonetic}/
+                          <button
+                            type="button"
+                            className="audio-btn"
+                            onClick={() => playWordAudio(entry.word, 2)}
+                          >
+                            🔊
+                          </button>
+                        </span>
+                      ) : null}
+                      {!entry.ukPhonetic &&
+                      !entry.usPhonetic &&
+                      entry.phonetic ? (
+                        <>
+                          <span className="phonetic-group">
+                            英/{entry.phonetic}/
+                            <button
+                              type="button"
+                              className="audio-btn"
+                              onClick={() => playWordAudio(entry.word, 1)}
+                            >
+                              🔊
+                            </button>
+                          </span>
+                          <span className="phonetic-group">
+                            美/{entry.phonetic}/
+                            <button
+                              type="button"
+                              className="audio-btn"
+                              onClick={() => playWordAudio(entry.word, 2)}
+                            >
+                              🔊
+                            </button>
+                          </span>
+                        </>
+                      ) : null}
                     </td>
                   ) : null}
                   {showMeaning ? <td>{entry.chinese ?? ''}</td> : null}
@@ -3976,6 +4187,42 @@ export function StandaloneWordlist() {
               ))}
             </tbody>
           </table>
+        </div>
+        <div className="wordlist-pager">
+          <span>共 {filtered.length} 个单词</span>
+          <div className="wordlist-pager-controls">
+            <button
+              type="button"
+              disabled={page <= 1}
+              onClick={() => setPage(1)}
+            >
+              首页
+            </button>
+            <button
+              type="button"
+              disabled={page <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              上一页
+            </button>
+            <span>
+              第 {page} / {totalPages} 页
+            </span>
+            <button
+              type="button"
+              disabled={page >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            >
+              下一页
+            </button>
+            <button
+              type="button"
+              disabled={page >= totalPages}
+              onClick={() => setPage(totalPages)}
+            >
+              末页
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -3988,13 +4235,57 @@ export function StandaloneReport() {
   const [editMode, setEditMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [scale, setScale] = useState(1);
-  const [selfChecks, setSelfChecks] = useState<Record<number, boolean>>({});
+  const [selfChecks, setSelfChecks] = useState<Record<string, boolean>>({});
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    void window.api.listTests().then(setRecords);
+    void window.api
+      .listTests()
+      .then((list) => setRecords(list as TestRecord[]));
   }, []);
+  const openRecord = (record: TestRecord) => {
+    setSelected(record);
+    setSelfChecks(record.selfChecks ?? {});
+  };
+  const updateSelfCheck = async (index: number, value: boolean) => {
+    if (!selected) {
+      return;
+    }
+    const next = { ...selfChecks, [String(index)]: value };
+    setSelfChecks(next);
+    try {
+      const list = (await window.api.updateTestSelfChecks(
+        selected.id,
+        next,
+      )) as TestRecord[];
+      setRecords(list);
+      const updated = list.find((item) => item.id === selected.id) ?? null;
+      if (updated) {
+        setSelected(updated);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+  const deleteSelected = async () => {
+    try {
+      const list = (await window.api.deleteTests(selectedIds)) as TestRecord[];
+      setRecords(list);
+      setSelectedIds([]);
+      setEditMode(false);
+      setConfirmDelete(false);
+    } catch (err) {
+      setConfirmDelete(false);
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+  const checkedCount = Object.values(selfChecks).filter(
+    (value) => typeof value === 'boolean',
+  ).length;
   return (
     <div className="app">
       <StandaloneTitlebar title="检测报告" />
+      {error ? <div className="error">{error}</div> : null}
       {!selected ? (
         <div className="batch-toolbar toolbar">
           <button
@@ -4011,14 +4302,7 @@ export function StandaloneReport() {
               type="button"
               className="danger-action"
               disabled={selectedIds.length === 0}
-              onClick={async () => {
-                if (await window.confirm('确定要删除所选的检测报告吗？')) {
-                  const list = await window.api.deleteTests(selectedIds);
-                  setRecords(list as TestRecord[]);
-                  setSelectedIds([]);
-                  setEditMode(false);
-                }
-              }}
+              onClick={() => setConfirmDelete(true)}
             >
               删除所选
             </button>
@@ -4042,14 +4326,24 @@ export function StandaloneReport() {
         </div>
         {selected ? (
           <div>
-            <button type="button" onClick={() => setSelected(null)}>
+            <button
+              type="button"
+              onClick={() => {
+                setSelected(null);
+                setSelfChecks({});
+              }}
+            >
               返回列表
             </button>
             <div className="test-summary">
               {selected.mode === 'zh2en' ? '汉译英' : '英译汉'} ·{' '}
               {selected.dateStart || '全部'} ~ {selected.dateEnd || '全部'} ·
-              完成 {selected.completedCount}/{selected.plannedCount} · 正确率{' '}
-              {selected.accuracy}%
+              完成 {selected.completedCount}/{selected.plannedCount} ·{' '}
+              {selected.mode === 'zh2en'
+                ? `正确率 ${selected.accuracy}%`
+                : checkedCount
+                  ? `自查正确率 ${selected.accuracy}%（已自查 ${checkedCount}/${selected.items.length}）`
+                  : '正确率 待自查'}
             </div>
             <table className="test-report-table">
               <thead>
@@ -4082,28 +4376,18 @@ export function StandaloneReport() {
                           <button
                             type="button"
                             className={`self-circle${
-                              selfChecks[index] === true ? ' ok' : ''
+                              selfChecks[String(index)] === true ? ' ok' : ''
                             }`}
-                            onClick={() =>
-                              setSelfChecks((prev) => ({
-                                ...prev,
-                                [index]: true,
-                              }))
-                            }
+                            onClick={() => void updateSelfCheck(index, true)}
                           >
                             √
                           </button>
                           <button
                             type="button"
                             className={`self-circle${
-                              selfChecks[index] === false ? ' bad' : ''
+                              selfChecks[String(index)] === false ? ' bad' : ''
                             }`}
-                            onClick={() =>
-                              setSelfChecks((prev) => ({
-                                ...prev,
-                                [index]: false,
-                              }))
-                            }
+                            onClick={() => void updateSelfCheck(index, false)}
                           >
                             ×
                           </button>
@@ -4141,12 +4425,17 @@ export function StandaloneReport() {
                   {record.mode === 'zh2en' ? '汉译英' : '英译汉'}
                 </div>
                 <div className="lookup-example">
-                  正确率 {record.accuracy}% · {record.completedCount}/
-                  {record.plannedCount}
+                  {record.mode === 'zh2en'
+                    ? `正确率 ${record.accuracy}%`
+                    : record.selfChecks &&
+                        Object.keys(record.selfChecks).length > 0
+                      ? `自查正确率 ${record.accuracy}%`
+                      : '正确率 待自查'}{' '}
+                  · {record.completedCount}/{record.plannedCount}
                 </div>
               </div>
               {!editMode ? (
-                <button type="button" onClick={() => setSelected(record)}>
+                <button type="button" onClick={() => openRecord(record)}>
                   查看
                 </button>
               ) : null}
@@ -4154,6 +4443,39 @@ export function StandaloneReport() {
           ))
         )}
       </div>
+      {confirmDelete ? (
+        <div
+          className="modal-overlay confirm-overlay"
+          onClick={() => setConfirmDelete(false)}
+        >
+          <div
+            className="modal-card"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="modal-header">
+              <strong>确认</strong>
+            </div>
+            <div className="modal-body">
+              <p>
+                确定要删除所选的 {selectedIds.length}{' '}
+                份检测报告吗？删除后不可恢复。
+              </p>
+              <div className="modal-actions">
+                <button type="button" onClick={() => setConfirmDelete(false)}>
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="danger-action"
+                  onClick={() => void deleteSelected()}
+                >
+                  删除
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

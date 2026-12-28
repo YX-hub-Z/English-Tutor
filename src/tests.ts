@@ -30,6 +30,7 @@ export interface TestRecord {
   status: 'completed' | 'unfinished';
   wrongWords: TestWrongWord[];
   items: TestItem[];
+  selfChecks?: Record<string, boolean>;
 }
 
 export interface PausedTest {
@@ -40,11 +41,17 @@ export interface PausedTest {
   words: string[];
   currentIndex: number;
   answers: { word: string; userAnswer: string }[];
+  input?: string;
   startedAt: number;
 }
 
 let recordCache: TestRecord[] | null = null;
 let pausedCache: PausedTest | null | undefined;
+
+export function resetTestsCache(): void {
+  recordCache = null;
+  pausedCache = undefined;
+}
 
 function recordsFile(): string {
   return path.join(app.getPath('userData'), 'test-records.json');
@@ -87,6 +94,38 @@ export async function saveTest(
     id: randomUUID(),
     createdAt: Date.now(),
   });
+  await writeRecords(records);
+  return listTests();
+}
+
+export async function updateTestSelfChecks(
+  id: string,
+  checks: Record<string, boolean>,
+): Promise<TestRecord[]> {
+  const records = await readRecords();
+  const record = records.find((item) => item.id === id);
+  if (!record || record.mode !== 'en2zh') {
+    return listTests();
+  }
+  const normalized: Record<string, boolean> = {};
+  let checked = 0;
+  let correct = 0;
+  const existingItems = Array.isArray(record.items) ? record.items : [];
+  record.items = existingItems.map((item, index) => {
+    const value = checks[String(index)];
+    if (typeof value !== 'boolean') {
+      return { ...item, isCorrect: null };
+    }
+    normalized[String(index)] = value;
+    checked += 1;
+    if (value) {
+      correct += 1;
+    }
+    return { ...item, isCorrect: value };
+  });
+  record.selfChecks = normalized;
+  record.correctCount = correct;
+  record.accuracy = checked ? Math.round((correct / checked) * 100) : 0;
   await writeRecords(records);
   return listTests();
 }

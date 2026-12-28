@@ -1411,8 +1411,30 @@ button:disabled {
 
 .wordlist-options {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.6rem;
   align-items: center;
+}
+
+.wordlist-options .vocab-filter {
+  margin-bottom: 0;
+}
+
+.wordlist-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.75rem 0.25rem 0.25rem;
+  border-top: 1px solid var(--border-soft);
+}
+
+.wordlist-pager-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
 }
 
 .wordlist-options label {

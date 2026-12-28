@@ -20,6 +20,10 @@ const defaults: AppSettings = {
 
 let cache: AppSettings | null = null;
 
+export function resetSettingsCache(): void {
+  cache = null;
+}
+
 function settingsFile(): string {
   return path.join(app.getPath('userData'), 'app-settings.json');
 }

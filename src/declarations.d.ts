@@ -257,11 +257,13 @@ interface Window {
       vocabulary: number;
       questions: number;
       stats: number;
+      tests: number;
       cache: number;
     }>;
     clearData: (
-      kind: 'library' | 'vocabulary' | 'questions' | 'stats',
+      kind: 'library' | 'vocabulary' | 'questions' | 'stats' | 'tests',
     ) => Promise<{ ok: boolean }>;
+    setDataPath: (targetDir: string) => Promise<{ dataPath: string }>;
     listTests: () => Promise<
       {
         id: string;
@@ -286,6 +288,7 @@ interface Window {
           correctAnswer: string;
           isCorrect: boolean | null;
         }[];
+        selfChecks?: Record<string, boolean>;
       }[]
     >;
     saveTest: (record: {
@@ -309,7 +312,12 @@ interface Window {
         correctAnswer: string;
         isCorrect: boolean | null;
       }[];
+      selfChecks?: Record<string, boolean>;
     }) => Promise<unknown>;
+    updateTestSelfChecks: (
+      id: string,
+      checks: Record<string, boolean>,
+    ) => Promise<unknown>;
     deleteTests: (ids: string[]) => Promise<unknown>;
     getPausedTest: () => Promise<{
       mode: 'zh2en' | 'en2zh';
@@ -319,6 +327,7 @@ interface Window {
       words: string[];
       currentIndex: number;
       answers: { word: string; userAnswer: string }[];
+      input?: string;
       startedAt: number;
     } | null>;
     savePausedTest: (test: {
@@ -329,6 +338,7 @@ interface Window {
       words: string[];
       currentIndex: number;
       answers: { word: string; userAnswer: string }[];
+      input?: string;
       startedAt: number;
     }) => Promise<unknown>;
     clearPausedTest: () => Promise<unknown>;

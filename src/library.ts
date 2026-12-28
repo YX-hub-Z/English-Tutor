@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { access, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { toMediaUrl } from './media-url';
 
 const execFileAsync = promisify(execFile);
 const localRequire = createRequire(__filename);
@@ -20,6 +20,10 @@ export interface LibraryEntry {
 }
 
 let cache: LibraryEntry[] | null = null;
+
+export function resetLibraryCache(): void {
+  cache = null;
+}
 
 function libraryFile(): string {
   return path.join(app.getPath('userData'), 'video-library.json');
@@ -134,7 +138,7 @@ export async function getVideoThumbnail(
     const outPath = path.join(dir, `${hash}.jpg`);
     try {
       await access(outPath);
-      return pathToFileURL(outPath).toString();
+      return toMediaUrl(outPath);
     } catch {
       // Generate below.
     }
@@ -153,7 +157,7 @@ export async function getVideoThumbnail(
       '3',
       outPath,
     ]);
-    return pathToFileURL(outPath).toString();
+    return toMediaUrl(outPath);
   } catch {
     return null;
   }

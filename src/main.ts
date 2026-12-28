@@ -1,9 +1,9 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, protocol } from 'electron';
 import type { OpenDialogOptions } from 'electron';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import {
+  cp,
   mkdir,
   readFile,
   readdir,
@@ -22,8 +22,10 @@ import {
   getVideoThumbnail,
   listLibrary,
   removeFromLibrary,
+  resetLibraryCache,
   updateLibraryEntry,
 } from './library';
+import { toMediaUrl } from './media-url';
 import { generateQuestions } from './questions';
 import type { QuestionRequest } from './questions';
 import {
@@ -33,6 +35,7 @@ import {
   recordExam,
   recordReview,
   renameQuestionSet,
+  resetQuestionStoreCache,
   saveQuestionSet,
   toggleQuestionSetFavorite,
 } from './question-store';
@@ -42,18 +45,26 @@ import {
   listVocabulary,
   recordWordLookup,
   removeVocabulary,
+  resetVocabularyCache,
   reviewVocabulary,
   updateVocabularyStatus,
 } from './vocabulary';
-import { addStudyTime, getStats, recordQuizAnswer } from './stats';
-import { getSettings, updateSettings } from './settings';
+import {
+  addStudyTime,
+  getStats,
+  recordQuizAnswer,
+  resetStatsCache,
+} from './stats';
+import { getSettings, resetSettingsCache, updateSettings } from './settings';
 import {
   clearPausedTest,
   deleteTests,
   getPausedTest,
   listTests,
+  resetTestsCache,
   savePausedTest,
   saveTest,
+  updateTestSelfChecks,
 } from './tests';
 import type { PausedTest, TestRecord } from './tests';
 
@@ -64,7 +75,48 @@ if (started) {
 
 let mainWindow: BrowserWindow | null = null;
 
-const projectRoot = path.join(__dirname, '..');
+const DEFAULT_USER_DATA = app.getPath('userData');
+const STORAGE_POINTER_FILE = path.join(
+  DEFAULT_USER_DATA,
+  'storage-location.json',
+);
+
+function applyStoredDataPath(): void {
+  try {
+    if (!existsSync(STORAGE_POINTER_FILE)) {
+      return;
+    }
+    const parsed = JSON.parse(readFileSync(STORAGE_POINTER_FILE, 'utf-8')) as {
+      dataDir?: unknown;
+    };
+    if (typeof parsed.dataDir !== 'string' || !parsed.dataDir.trim()) {
+      return;
+    }
+    const target = path.resolve(parsed.dataDir);
+    if (!existsSync(target)) {
+      return;
+    }
+    app.setPath('userData', target);
+  } catch {
+    // Keep the default data directory when the pointer is invalid.
+  }
+}
+applyStoredDataPath();
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'etmedia',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+      corsEnabled: true,
+    },
+  },
+]);
+
+const projectRoot = path.join(__dirname, '..', '..');
 const appIcon = existsSync(path.join(projectRoot, 'icon.ico'))
   ? path.join(projectRoot, 'icon.ico')
   : path.join(projectRoot, 'icon.png');
@@ -83,10 +135,7 @@ const createWindow = () => {
     icon: appIcon,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
-      // The app only loads local, user-selected media files. Allowing local
-      // file access keeps the video player simple during development. Replace
-      // this with a dedicated media protocol before release.
-      webSecurity: false,
+      webSecurity: true,
     },
   });
 
@@ -138,7 +187,7 @@ ipcMain.handle('dialog:open-video', async () => {
   return {
     path: filePath,
     name: path.basename(filePath),
-    url: pathToFileURL(filePath).toString(),
+    url: toMediaUrl(filePath),
     folder: path.dirname(filePath),
   };
 });
@@ -243,7 +292,7 @@ ipcMain.handle('library:open', async (_event, videoPath: string) => {
   return {
     path: videoPath,
     name: path.basename(videoPath),
-    url: pathToFileURL(videoPath).toString(),
+    url: toMediaUrl(videoPath),
     lastPosition: entry?.lastPosition ?? 0,
     subtitle,
   };
@@ -334,7 +383,7 @@ ipcMain.handle('window:open-standalone', async (_event, view: string) => {
     icon: appIcon,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
-      webSecurity: false,
+      webSecurity: true,
     },
   });
   win.on('enter-full-screen', () =>
@@ -617,9 +666,14 @@ ipcMain.handle('data:sizes', async () => {
     ));
   return {
     library: await sizeOf(path.join(userData, 'video-library.json')),
-    vocabulary: await sizeOf(path.join(userData, 'vocabulary.json')),
+    vocabulary:
+      (await sizeOf(path.join(userData, 'vocabulary.json'))) +
+      (await sizeOf(path.join(userData, 'lookup-counts.json'))),
     questions: await sizeOf(path.join(userData, 'question-sets.json')),
     stats: await sizeOf(path.join(userData, 'study-stats.json')),
+    tests:
+      (await sizeOf(path.join(userData, 'test-records.json'))) +
+      (await sizeOf(path.join(userData, 'paused-test.json'))),
     cache,
   };
 });
@@ -628,20 +682,94 @@ ipcMain.handle('data:clear', async (_event, kind: string) => {
   const userData = app.getPath('userData');
   if (kind === 'library') {
     await writeFile(path.join(userData, 'video-library.json'), '[]', 'utf-8');
+    resetLibraryCache();
   } else if (kind === 'vocabulary') {
     await writeFile(path.join(userData, 'vocabulary.json'), '[]', 'utf-8');
+    await writeFile(path.join(userData, 'lookup-counts.json'), '{}', 'utf-8');
+    resetVocabularyCache();
   } else if (kind === 'questions') {
     await writeFile(path.join(userData, 'question-sets.json'), '[]', 'utf-8');
+    resetQuestionStoreCache();
   } else if (kind === 'stats') {
     await writeFile(
       path.join(userData, 'study-stats.json'),
       '{"totalSeconds":0,"daily":{},"quiz":{"answered":0,"correct":0}}',
       'utf-8',
     );
+    resetStatsCache();
+  } else if (kind === 'tests') {
+    await writeFile(path.join(userData, 'test-records.json'), '[]', 'utf-8');
+    await writeFile(path.join(userData, 'paused-test.json'), 'null', 'utf-8');
+    resetTestsCache();
   } else {
     throw new Error('未知的数据类型');
   }
   return { ok: true };
+});
+
+ipcMain.handle('storage:set-data-path', async (_event, targetDir: string) => {
+  if (typeof targetDir !== 'string' || !targetDir.trim()) {
+    throw new Error('无效的目录');
+  }
+  const currentDir = path.resolve(app.getPath('userData'));
+  const nextDir = path.resolve(targetDir.trim());
+  if (currentDir.toLowerCase() === nextDir.toLowerCase()) {
+    return { dataPath: currentDir };
+  }
+  const currentPrefix = `${currentDir.toLowerCase()}${path.sep}`;
+  const nextPrefix = `${nextDir.toLowerCase()}${path.sep}`;
+  if (
+    currentPrefix.startsWith(nextPrefix) ||
+    nextPrefix.startsWith(currentPrefix)
+  ) {
+    throw new Error('不能选择当前数据目录的子目录或上级目录');
+  }
+  await mkdir(nextDir, { recursive: true });
+  const files = [
+    'video-library.json',
+    'vocabulary.json',
+    'lookup-counts.json',
+    'question-sets.json',
+    'study-stats.json',
+    'app-settings.json',
+    'test-records.json',
+    'paused-test.json',
+  ];
+  for (const file of files) {
+    const source = path.join(currentDir, file);
+    if (!existsSync(source)) {
+      continue;
+    }
+    try {
+      await cp(source, path.join(nextDir, file), { force: true });
+    } catch {
+      // Ignore individual copy errors and keep the app usable.
+    }
+  }
+  const modelsSource = path.join(currentDir, 'models');
+  if (existsSync(modelsSource)) {
+    try {
+      await cp(modelsSource, path.join(nextDir, 'models'), {
+        recursive: true,
+        force: true,
+      });
+    } catch {
+      // Models can be downloaded again if copying fails.
+    }
+  }
+  app.setPath('userData', nextDir);
+  writeFileSync(
+    STORAGE_POINTER_FILE,
+    JSON.stringify({ dataDir: nextDir }, null, 2),
+    'utf-8',
+  );
+  resetLibraryCache();
+  resetVocabularyCache();
+  resetQuestionStoreCache();
+  resetStatsCache();
+  resetSettingsCache();
+  resetTestsCache();
+  return { dataPath: app.getPath('userData') };
 });
 
 ipcMain.handle('tests:list', async () => {
@@ -651,6 +779,21 @@ ipcMain.handle('tests:list', async () => {
 ipcMain.handle('tests:save', async (_event, record: TestRecord) => {
   return saveTest(record);
 });
+
+ipcMain.handle(
+  'tests:update-self-checks',
+  async (_event, id: string, checks: Record<string, boolean>) => {
+    if (
+      typeof id !== 'string' ||
+      !id ||
+      !checks ||
+      typeof checks !== 'object'
+    ) {
+      throw new Error('无效的自查数据');
+    }
+    return updateTestSelfChecks(id, checks);
+  },
+);
 
 ipcMain.handle('tests:delete', async (_event, ids: string[]) => {
   if (!Array.isArray(ids)) {
@@ -687,6 +830,19 @@ ipcMain.handle('translate:cues', async (_event, texts: string[]) => {
 // Some APIs can only be used after this event occurs.
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
+  protocol.registerFileProtocol('etmedia', (request, callback) => {
+    try {
+      const url = new URL(request.url);
+      const filePath = url.searchParams.get('path');
+      if (!filePath) {
+        callback({ error: -6 });
+        return;
+      }
+      callback({ path: filePath });
+    } catch {
+      callback({ error: -2 });
+    }
+  });
   createWindow();
 
   // On OS X it's common to re-create a window in the app when the

@@ -126,8 +126,11 @@ contextBridge.exposeInMainWorld('api', {
   }) => ipcRenderer.invoke('settings:set', patch),
   pickFolder: () => ipcRenderer.invoke('settings:pick-folder'),
   getDataSizes: () => ipcRenderer.invoke('data:sizes'),
-  clearData: (kind: 'library' | 'vocabulary' | 'questions' | 'stats') =>
-    ipcRenderer.invoke('data:clear', kind),
+  clearData: (
+    kind: 'library' | 'vocabulary' | 'questions' | 'stats' | 'tests',
+  ) => ipcRenderer.invoke('data:clear', kind),
+  setDataPath: (targetDir: string) =>
+    ipcRenderer.invoke('storage:set-data-path', targetDir),
   listTests: () => ipcRenderer.invoke('tests:list'),
   saveTest: (record: {
     mode: 'zh2en' | 'en2zh';
@@ -146,7 +149,10 @@ contextBridge.exposeInMainWorld('api', {
       correctAnswer: string;
       isCorrect: boolean | null;
     }[];
+    selfChecks?: Record<string, boolean>;
   }) => ipcRenderer.invoke('tests:save', record),
+  updateTestSelfChecks: (id: string, checks: Record<string, boolean>) =>
+    ipcRenderer.invoke('tests:update-self-checks', id, checks),
   deleteTests: (ids: string[]) => ipcRenderer.invoke('tests:delete', ids),
   getPausedTest: () => ipcRenderer.invoke('tests:paused-get'),
   savePausedTest: (test: {
@@ -157,6 +163,7 @@ contextBridge.exposeInMainWorld('api', {
     words: string[];
     currentIndex: number;
     answers: { word: string; userAnswer: string }[];
+    input?: string;
     startedAt: number;
   }) => ipcRenderer.invoke('tests:paused-save', test),
   clearPausedTest: () => ipcRenderer.invoke('tests:paused-clear'),
